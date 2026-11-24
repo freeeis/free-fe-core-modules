@@ -136,7 +136,7 @@ export default defineComponent({
       validate,
 
       changed: (fld) => {
-        const newValue = props.Field.Name === '.' ? Object.nestValue(fieldData, fld.Name) : fieldData;
+        const newValue = props.Field.Name === '.' ? Object.nestValue(fieldData.value, fld.Name) : fieldData;
         emit('input', newValue, props.Field.Name === '.' ? fld : props.Field);
       }
     }

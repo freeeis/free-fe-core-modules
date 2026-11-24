@@ -73,7 +73,7 @@
           @keydown.stop
           @keypress.stop
           @keyup.stop
-          @input="innerExtraFieldInput(fld)"
+          @input="(f, v) => innerExtraFieldInput(f || fld, v)"
           v-for="(fld, idx) in selectedOptionsExtra" :key="idx"
           :Field="{...fld, ReadOnly: Field.ReadOnly || fld?.ReadOnly}"
           :values="values"
@@ -121,19 +121,19 @@
               v-model="checked"
               :val="option.Value"
               :disable="Field.ReadOnly"
-              @update:modelValue="checkChanged(option.Value)"
+              @update:modelValue="checkChanged(option.Value, $event)"
               :checked-icon="checkedIcon(option)">
               <q-tooltip v-if="option.opt?.Tooltip" anchor="bottom middle">
                 {{ $t(option.opt.Tooltip) || '' }}
               </q-tooltip>
               <div class="option-inner-extra"
-                v-if="(fieldData === option?.Value || (fieldData && fieldData.indexOf && (fieldData.indexOf(option?.Value) >= 0))) && option.InnerExtra?.length">
+                v-if="optionSelected(option) && option.InnerExtra?.length">
                 <free-field
                   @click.stop
                   @keydown.stop
                   @keypress.stop
                   @keyup.stop
-                  @input="innerExtraFieldInput(fld)"
+                  @input="(f, v) => innerExtraFieldInput(f || fld, v)"
                   v-for="(fld, idx) in option.InnerExtra || []" :key="idx"
                   :Field="{...fld, ReadOnly: Field.ReadOnly || fld?.ReadOnly}"
                   :values="values"
@@ -375,10 +375,19 @@ export default defineComponent({
     });
 
 
+    // fieldData 中保存的是以 ',' 分隔的字符串，这里还原为选项的原始 Value（保持类型一致）
+    const toOptionValues = (tokens) => {
+      const opts = props.Field.Options || [];
+      return (tokens || []).map((t) => {
+        const hit = opts.find((o) => o && o.Value !== void 0 && `${o.Value}` === `${t}`);
+        return hit ? hit.Value : t;
+      });
+    };
+
     watchEffect(() => {
       if (props.Field.AsCheck) {
         if (fieldData.value) {
-          checked.value = `${fieldData.value}`.split(',');
+          checked.value = toOptionValues(`${fieldData.value}`.split(','));
         } else {
           checked.value = [];
         }
@@ -443,14 +452,28 @@ export default defineComponent({
       }
     };
 
-    const checkChanged = (v) => {
-      selfValidate();
+    const optionSelected = (option) => {
+      if (!option || option.Value === void 0) return false;
+      return (checked.value || []).map((x) => `${x}`).indexOf(`${option.Value}`) >= 0;
+    };
 
-      if (!props.Field.Multiple && checked.value.indexOf(v) >= 0) {
-        checked.value = [v];
+    const checkChanged = (v, newChecked) => {
+      // 以本次交互产生的勾选值为准，不依赖 v-model 与 @update:modelValue 的执行顺序
+      let cur = Array.isArray(newChecked)
+        ? [...newChecked]
+        : [...(checked.value || [])];
+
+      if (!props.Field.Multiple && cur.length > 1) {
+        // 单选：只保留当前点击的选项
+        cur = [v];
       }
 
-      setFieldData(checked.value.join(','), emit);
+      checked.value = [...cur];
+
+      // selfValidate 依据 checked 判断必填，需在 checked 更新之后调用
+      selfValidate();
+
+      setFieldData(cur.join(','), emit);
     };
 
     const apiCall = () => {
@@ -527,6 +550,7 @@ export default defineComponent({
       setFieldData,
       localOptions,
       selectedOptionsExtra,
+      optionSelected,
 
       hasError,
       checked,
@@ -566,9 +590,14 @@ export default defineComponent({
         })
       },
 
-      innerExtraFieldInput: (fld) => {
+      innerExtraFieldInput: (fld, value) => {
         selfValidate();
-        emit('input', fld);
+        // 写入共享 values，并向上传递内层字段本身，
+        // 使父级把内层字段名登记为已变更字段并持久化。
+        if (fld && fld.Name) {
+          Object.setValue(props.values, fld.Name, value);
+        }
+        emit('input', value, fld);
       },
     };
   },

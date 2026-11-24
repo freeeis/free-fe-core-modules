@@ -1,4 +1,4 @@
-import { ref, defineComponent, h, computed, watchEffect } from 'vue';
+import { ref, defineComponent, h, computed, watchEffect, toRaw } from 'vue';
 import { QTable, QTh, QTd, QTr, QIcon } from 'quasar';
 import { useFreeField, freeFieldProps } from '../composible/useFreeField';
 import freeFieldLabel from '../composible/freeFieldLabel';
@@ -21,7 +21,7 @@ export default defineComponent({
       Options: {
         Columns: [{
           Label: '第一列',
-          Fields: [{
+          List: [{
             Name: 'CA',
             Placeholder: '请填写',
             Type: 'Number',
@@ -29,7 +29,7 @@ export default defineComponent({
           }],
         }, {
           Label: '第二列',
-          Fields: [{
+          List: [{
             Name: 'CB',
             Type: 'String',
           }],
@@ -220,18 +220,78 @@ export default defineComponent({
       return dd;
     };
 
-    watchEffect(() => {
-      tableData.value = getSizedData(fieldData.value);
+    // “#”序号列（Options.Sortable 打开时自动追加）里的顺序号决定行的先后。
+    // 仅在数据加载时按顺序号排一次：用户改动后不再重排（改完不变），
+    // 等下次重新加载数据才会按新的顺序号排列（刷新才变）。
+
+    // “#”列对应的数据字段名：内置列为 index；若用户自建了同名列，则取其子字段名
+    const indexFieldName = computed(() => {
+      if (!props.Field.Options?.Sortable) return null;
+
+      const userCol = (props.Field.Options?.Columns || []).find((c) => c?.Name === 'index');
+      if (!userCol) return 'index';              // 内置“#”列
+
+      const list = userCol.List || [];
+      if (list.length > 1) return null;           // 多子字段（嵌套路径）不参与排序
+      return list[0]?.Name || null;
     });
 
-    watchEffect(() => {
-      if (tableData.value?.length) {
-        for (let i = 0; i < tableData.value.length; i += 1) {
-          const td = tableData.value[i];
+    const sortRowsByIndex = (rows) => {
+      const field = indexFieldName.value;
+      if (!field || !rows || rows.length < 2) return rows;
 
-          td.auto__index = i;
-        }
-      }
+      // 顺序号取行数据里的对应字段；空值排在最后。
+      // 用 toRaw 读取，避免 watchEffect 把该字段变成依赖（编辑时不因取值变化而重排）
+      const seqOf = (r) => {
+        const n = Number(toRaw(r)?.[field]);
+        return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+      };
+
+      // 稳定排序：顺序号相同的保持原有先后
+      return rows
+        .map((r, i) => ({ r, i }))
+        .sort((a, b) => (seqOf(a.r) - seqOf(b.r)) || (a.i - b.i))
+        .map((x) => x.r);
+    };
+
+    // 本组件自己写回 values 的数组：用于区分“外部加载的数据”与“自身的回写”。
+    // 外部加载（首次进入 / 切换记录 / 刷新）时按顺序号重排；
+    // 自身回写（用户编辑）时不再重排 —— 改完不变，刷新才变。
+    let selfWrittenData = null;
+
+    watchEffect(() => {
+      const src = fieldData.value;
+      const rows = getSizedData(src);
+
+      // toRaw 比较：fieldData.value / tableData.value 都是响应式代理，需还原后比较
+      const isSelfWrite = !!src && !!selfWrittenData && toRaw(src) === toRaw(selfWrittenData);
+
+      tableData.value = isSelfWrite ? rows : sortRowsByIndex(rows);
+    });
+
+    // 行内置序号（auto__index）：
+    //  - 1 起始、自增；删除行后允许断号；
+    //  - 一旦有值就不再被框架覆盖 —— 用户可编辑，也可把列绑定到 auto__index 复用为业务序号。
+    let autoIndexHighWater = 0;
+
+    watchEffect(() => {
+      const rows = tableData.value || [];
+      if (!rows.length) return;
+
+      let max = 0;
+      rows.forEach((td) => {
+        const n = Number(td?.auto__index);
+        if (Number.isFinite(n) && n > max) max = n;
+      });
+      if (max > autoIndexHighWater) autoIndexHighWater = max;
+
+      rows.forEach((td) => {
+        if (!td) return;
+        if (td.auto__index !== void 0 && td.auto__index !== null && td.auto__index !== '') return;
+
+        autoIndexHighWater += 1;
+        td.auto__index = autoIndexHighWater;
+      });
     });
 
     const before = (props.Field.Label !== void 0) ? h(freeFieldLabel, {
@@ -301,12 +361,12 @@ export default defineComponent({
           {
             name: 'index',
             label: '#',
-            // field : 'index',
+            field : 'index',
             required : true,
             align : 'center',
             sortable : true,
             classes : 'index',
-            Fields: [{
+            List: [{
               Name: 'index',
               Type: 'Number',
               required : true,
@@ -387,6 +447,9 @@ export default defineComponent({
     })
 
     const cellChanged = () => {
+      // 记录本次写回的数据：watchEffect 据此判断这是“自身回写”而非“外部加载”，
+      // 从而不再按顺序号重排 —— 改完不变，刷新（重新加载数据）才变。
+      selfWrittenData = tableData.value;
       setFieldData(tableData.value, emit);
     }
 
@@ -442,11 +505,6 @@ export default defineComponent({
       deleteRow,
       validate,
     })
-
-    watchEffect(() => {
-      tableData.value = getSizedData(fieldData.value);
-    });
-
 
     const top = () => [slots.warning && slots.warning(), slots.top && slots.top()];
     const headerCellListActions = (slotProps) => h(QTh, {

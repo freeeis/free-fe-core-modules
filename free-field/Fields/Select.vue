@@ -14,14 +14,14 @@
             {{ Field.Info.Prefix }}
           </span>
           <div v-if="Field.Info && Field.Info.Chip">
-            <q-chip v-bind="Field.Info.ChipOptions || {}" v-for="(opt, idx) in readonlyContent || []" :key="idx">
+            <q-chip v-bind="Field.Info.ChipOptions || {}" v-for="(opt, idx) in readonlyItems || []" :key="idx">
               {{ opt }}
             </q-chip>
           </div>
           <span v-else :style="(Field.Info && Field.Info.Style) ? Field.Info.Style : ''">
             {{ readonlyContent }}
           </span>
-          <span class="postfix" v-if="Field.Info && Field.Info.Postfix">{{ Field.OptiInfons.Postfix }}</span>
+          <span class="postfix" v-if="Field.Info && Field.Info.Postfix">{{ Field.Info.Postfix }}</span>
         </span>
       </span>
 
@@ -204,6 +204,12 @@ export default defineComponent({
         Name: 'Info.Postfix',
       },
       {
+        Type: 'String',
+        Label: '只读分隔符',
+        Name: 'Info.Separator',
+        Placeholder: '默认逗号,',
+      },
+      {
         Type: 'Check',
         Label: '展开单选',
         Name: 'AsRadio',
@@ -353,7 +359,41 @@ export default defineComponent({
       }
     });
 
-    const readonlyContent = computed(() => fieldValueToString());
+    // 只读时展示的分隔符，默认逗号
+    const readonlySeparator = computed(() => {
+      const sep = props.Field?.Info?.Separator;
+      return (sep === void 0 || sep === null) ? ',' : `${sep}`;
+    });
+
+    // 只读时展示的选项文本列表
+    const readonlyItems = computed(() => {
+      const Field = props.Field;
+      const value = fieldData.value;
+
+      if (!Array.isArray(Field?.Options)) {
+        return (value === void 0 || value === null || value === '') ? [] : [value];
+      }
+
+      let valueList;
+      if (Field.Multiple) {
+        if (Array.isArray(value)) {
+          valueList = value;
+        } else if (typeof value === 'string') {
+          valueList = value.split(',');
+        } else {
+          valueList = [];
+        }
+      } else {
+        valueList = (value === void 0 || value === null || value === '') ? [] : [value];
+      }
+
+      return (valueList || []).map((item) => {
+        const option = Field.Options.find((opt) => `${opt?.Value}` === `${item}`);
+        return option ? (option.Label || item) : item;
+      });
+    });
+
+    const readonlyContent = computed(() => readonlyItems.value.join(readonlySeparator.value));
 
     const checkedIcon = computed(() => {
       // only when ascheck and multiple and as order number

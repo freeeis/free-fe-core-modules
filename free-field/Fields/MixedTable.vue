@@ -235,6 +235,27 @@ export default defineComponent({
       );
     };
 
+    const isFieldVisible = (field) => {
+      if (!field) return false;
+      if (!field.Info?.ShowWhen) return true;
+
+      const funcStr = `
+      (data) => {
+        return ${field.Info.ShowWhen};
+      }
+      `;
+
+      let showWhen;
+      try {
+        showWhen = eval(funcStr);
+      } catch (ex) {
+        console.error(ex);
+        return false;
+      }
+
+      return typeof showWhen === 'function' && !!showWhen(fieldData.value);
+    };
+
     const columns = computed(() => {
       const rows = props.Field.Options?.Rows;
       if (!Array.isArray(rows)) return [];
@@ -315,7 +336,12 @@ export default defineComponent({
       localRows: computed(() => {
         const rows = props.Field?.Options?.Rows;
         if (!Array.isArray(rows)) return [];
-        return [...rows].sort((a, b) => (Number(a.auto__index) || 0) - (Number(b.auto__index) || 0));
+        return [...rows]
+          .filter((row) => rowCells(row).some((cellKey) => {
+            const list = row[cellKey]?.List;
+            return Array.isArray(list) && list.some(isFieldVisible);
+          }))
+          .sort((a, b) => (Number(a.auto__index) || 0) - (Number(b.auto__index) || 0));
       }),
     }
   },

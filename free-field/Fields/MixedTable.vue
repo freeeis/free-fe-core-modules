@@ -97,7 +97,7 @@
 </template>
 
 <script>
-import { computed, defineComponent } from 'vue';
+import { computed, defineComponent, getCurrentInstance } from 'vue';
 import { useFreeField, freeFieldProps } from '../composible/useFreeField';
 import { useFormValidator} from '../../composible/useFormValidator';
 import MixedTableDesigner from './MixedTableDesigner.vue';
@@ -222,6 +222,7 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     if (!props.Field) return () => null;
 
+    const { proxy: vm } = getCurrentInstance();
     const { fieldData, setFieldData } = useFreeField(props);
 
     const rowCells = (r) => {
@@ -237,23 +238,44 @@ export default defineComponent({
 
     const isFieldVisible = (field) => {
       if (!field) return false;
-      if (!field.Info?.ShowWhen) return true;
 
-      const funcStr = `
-      (data) => {
-        return ${field.Info.ShowWhen};
+      if (field.Info?.ShowWhen) {
+        const funcStr = `
+        (data) => {
+          return ${field.Info.ShowWhen};
+        }
+        `;
+
+        let showWhen;
+        try {
+          showWhen = eval(funcStr);
+        } catch (ex) {
+          console.error(ex);
+          return false;
+        }
+
+        if (typeof showWhen !== 'function' || !showWhen(fieldData.value)) {
+          return false;
+        }
       }
-      `;
 
-      let showWhen;
-      try {
-        showWhen = eval(funcStr);
-      } catch (ex) {
-        console.error(ex);
-        return false;
+      if (field.Hidden && field.Info?.HideWhenUndefined) {
+        const checkField = field.Info.HideWhenUndefinedField || field.Name;
+        if (checkField) {
+          const fieldNames = checkField.split(',');
+          for (const fieldName of fieldNames) {
+            const value = Object.nestValue(vm.data, fieldName.trim());
+            if (typeof value === 'undefined') return false;
+
+            if (field.Info.IncludeEmptyObject) {
+              return Object.hasValue(value);
+            }
+          }
+          return true;
+        }
       }
 
-      return typeof showWhen === 'function' && !!showWhen(fieldData.value);
+      return !field.Hidden;
     };
 
     const columns = computed(() => {

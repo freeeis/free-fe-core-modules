@@ -189,6 +189,35 @@ export default defineComponent({
     const { fieldData, setFieldData } = useFreeField(props);
 
     const tableData = ref([]);
+    const tablePagination = ref({ rowsPerPage: 100000 });
+    const tableRowByRaw = new WeakMap();
+    const reactiveRowByTableRow = new WeakMap();
+    const tableRows = computed(() => (tableData.value || []).map((row) => {
+      if (!row || typeof row !== 'object') return row;
+
+      const rawRow = toRaw(row);
+      let tableRow = tableRowByRaw.get(rawRow);
+      if (!tableRow) {
+        tableRow = new Proxy(rawRow, {
+          get(target, key, receiver) {
+            const sortColumn = activeSortColumn.value;
+            const sortField = sortColumn?.field;
+            const value = Reflect.get(target, key, receiver);
+            const shouldTrack = key === 'auto__index'
+              || key === 'rowSize'
+              || key === sortField
+              || typeof sortField === 'function'
+              || (value !== null && typeof value === 'object');
+
+            return shouldTrack ? row[key] : value;
+          },
+        });
+        tableRowByRaw.set(rawRow, tableRow);
+      }
+
+      reactiveRowByTableRow.set(tableRow, row);
+      return tableRow;
+    }));
     const selected = ref([]);
 
     const getSizedData = (d) => {
@@ -309,15 +338,15 @@ export default defineComponent({
       return true;
     });
 
-    const showCell = (p) => {
+    const showCell = (p, row = reactiveRowByTableRow.get(p.row) || p.row) => {
       const colNum = Number(p.col.name);
 
       if (isNaN(colNum)) return true;
 
-      if (p.row.rowSize !== void 0) {
-        return colNum < p.row.rowSize && !!p.row[colNum];
+      if (row.rowSize !== void 0) {
+        return colNum < row.rowSize && !!row[colNum];
       }
-      return !!p.row[colNum];
+      return !!row[colNum];
     };;
 
     const columns = computed(() => {
@@ -336,7 +365,17 @@ export default defineComponent({
         newC.required = c.required;
         newC.align = c.align || 'center';
         newC.sortable = c.sortable;
-        newC.sort = c.sort;
+        newC.sort = typeof c.sort === 'function'
+          ? function (a, b, rowA, rowB) {
+            return c.sort.call(
+              this,
+              a,
+              b,
+              reactiveRowByTableRow.get(rowA) || rowA,
+              reactiveRowByTableRow.get(rowB) || rowB,
+            );
+          }
+          : c.sort;
         newC.format = c.format;
         newC.style = c.style;
         newC.classes = c.classes;
@@ -388,6 +427,11 @@ export default defineComponent({
       );
     });
 
+    const activeSortColumn = computed(() => {
+      const sortBy = tablePagination.value.sortBy;
+      return sortBy ? columns.value.find((column) => column.name === sortBy) || null : null;
+    });
+
     const columnField = (col, withLabel = false, pCol) => {
       const field = { ...(col.List ? col.List[0] : col) };
       field.Name = field.Name || field.name || field.field;
@@ -423,7 +467,7 @@ export default defineComponent({
 
         switch (sf.Way) {
           case 'count':
-            vi = tableData.value.filter((fd) => !!fd[sf.Field]).length;
+            vi = fdList.length;
             break;
           case 'sum':
             if (fdList) {
@@ -528,27 +572,32 @@ export default defineComponent({
 
     const bodyCell = (slotProps) => {
       if (slotProps.col.name === "listActions") {
+        const actionSlotProps = {
+          ...slotProps,
+          row: reactiveRowByTableRow.get(slotProps.row) || slotProps.row,
+        };
         return h(QTd, null, {
           default: () =>
             slots["body-actions"]
-              ? slots["body-actions"](slotProps)
+              ? slots["body-actions"](actionSlotProps)
               : !props.Field.Options?.HideRemove &&
                 h(QIcon, {
                   name: "delete",
                   class: "cursor-pointer full-width text-center",
                   clickable: true,
-                  onClick: () => {
-                    deleteRow(slotProps);
-                  },
+                  onClick: () => deleteRow(actionSlotProps),
                 }),
         });
       }
 
+      const rowValues = reactiveRowByTableRow.get(slotProps.row) || slotProps.row;
+      if (!showCell(slotProps, rowValues)) return;
+
       const fields = slotProps.col?.List?.length > 1 ? slotProps.col.List.map((col) => {
-        const fieldKey = `${slotProps.row.auto__index}:${slotProps.col.name}:${col.Name || col.name}`;
+        const fieldKey = `${rowValues.auto__index}:${slotProps.col.name}:${col.Name || col.name}`;
         return h(FreeField, {
           Field: columnField(col, true, slotProps.col),
-          values: slotProps.row,
+          values: rowValues,
           style: "margin: 4px auto",
           ref: (instance) => {
             if (instance) fieldInstances.set(fieldKey, instance);
@@ -557,10 +606,10 @@ export default defineComponent({
           onInput: cellChanged,
         });
       }) : (() => {
-        const fieldKey = `${slotProps.row.auto__index}:${slotProps.col.name}`;
+        const fieldKey = `${rowValues.auto__index}:${slotProps.col.name}`;
         return [h(FreeField, {
           Field: columnField(slotProps.col),
-          values: slotProps.row,
+          values: rowValues,
           borderless: true,
           ref: (instance) => {
             if (instance) fieldInstances.set(fieldKey, instance);
@@ -570,25 +619,23 @@ export default defineComponent({
         })];
       })();
 
-      if (showCell(slotProps)) {
-        return h(
-          QTd,
+      return h(
+        QTd,
+        {
+          props: slotProps,
+          colspan: slotProps.value ? slotProps.value.colspan || "1" : "1",
+          rowspan: slotProps.value ? slotProps.value.rowspan || "1" : "1",
+          class: "items-center justify-center",
+          style: "padding:0;margin:0;height:auto;width:auto",
+        },
+        () => h(
+          "span",
           {
-            props: slotProps,
-            colspan: slotProps.value ? slotProps.value.colspan || "1" : "1",
-            rowspan: slotProps.value ? slotProps.value.rowspan || "1" : "1",
-            class: "items-center justify-center",
-            style: "padding:0;margin:0;height:auto;width:auto",
+            class: "full-height full-width",
           },
-          () => h(
-            "span",
-            {
-              class: "full-height full-width",
-            },
-            fields,
-          )
-        );
-      }
+          fields,
+        )
+      );
     };
 
     const bottom = () => h(QTr, {
@@ -598,36 +645,47 @@ export default defineComponent({
       class: 'text-right summary-td'
     }, [summaryContent.value])]);
 
-    const tableNode = () => h(QTable,
-      {
-        flat: true,
-        bordered: true,
-        class:"q-ma-xs col",
-        style: props.Field.Info?.Style,
-        'hide-bottom':!summaryContent.value,
-        separator: 'cell',
-        pagination: {rowsPerPage:100000},
-        ripple: false,
+    const tableSlots = computed(() => ({
+      top: (props.Field.Warning || props.Field.showTop) && top,
+      'header-cell-listActions': headerCellListActions,
+      'body-cell': bodyCell,
+      bottom,
+    }));
 
-        rules: props.Field.Rules,
-        'row-key':"auto__index",
-
-        rows: tableData.value,
-        columns: columns.value,
-        selection: props.selection,
-        selected: selected.value,
-        'onUpdate:selected': (v) => {
-          selected.value = v;
-          emit('input', v);
-        },
+    const tableRenderer = defineComponent({
+      name: 'InputFieldDynamicListTable',
+      setup() {
+        return () => h(QTable,
+          {
+            flat: true,
+            bordered: true,
+            class: "q-ma-xs col",
+            style: props.Field.Info?.Style,
+            'hide-bottom': !summaryContent.value,
+            separator: 'cell',
+            pagination: tablePagination.value,
+            'onUpdate:pagination': (pagination) => {
+              tablePagination.value = pagination;
+            },
+            ripple: false,
+            rules: props.Field.Rules,
+            'row-key': "auto__index",
+            rows: tableRows.value,
+            columns: columns.value,
+            selection: props.selection,
+            selected: selected.value,
+            'onUpdate:selected': (v) => {
+              const rows = v.map((row) => reactiveRowByTableRow.get(row) || row);
+              selected.value = rows;
+              emit('input', rows);
+            },
+          },
+          tableSlots.value,
+        );
       },
-      {
-        top: (props.Field.Warning || props.Field.showTop) && top,
-        'header-cell-listActions': headerCellListActions,
-        'body-cell': bodyCell,
-        bottom,
-      }
-    );
+    });
+
+    const tableNode = () => h(tableRenderer);
 
 
     return () => h('div', {

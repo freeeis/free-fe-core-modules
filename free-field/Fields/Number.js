@@ -111,11 +111,12 @@ export default defineComponent({
 
     // keep between the min and max value
     watch(fieldData, (d) => {
-      if (!d) return;
+      if (d === null || d === void 0 || d === '') return;
 
-      if (!Number(d) && Number(d) !== 0) return;
+      const numericValue = Number(d);
+      if (!Number.isFinite(numericValue)) return;
 
-      let v = d;
+      let v = numericValue;
       if (props.Field.MinValue !== void 0 && Number(props.Field.MinValue) > v) {
         v = Number(props.Field.MinValue);
       }
@@ -174,7 +175,8 @@ export default defineComponent({
 
       modelValue: fieldData.value,
       'onUpdate:modelValue': (v) => {
-        setFieldData(Number(v), emit);
+        const value = v === '' || v === null || v === void 0 ? null : Number(v);
+        setFieldData(value, emit);
       },
     }, {
       before,

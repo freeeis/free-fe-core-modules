@@ -23,6 +23,15 @@ import {
 
 import '../style.scss';
 
+const hasRequiredValue = (value) => {
+  const pVal = isRef(value) ? value.value : value;
+  if (pVal === null || pVal === void 0) return false;
+  if (typeof pVal === 'string') return pVal.trim().length > 0;
+  if (Array.isArray(pVal)) return pVal.length > 0;
+  if (typeof pVal === 'number') return Number.isFinite(pVal);
+  return true;
+};
+
 export default defineComponent({
   name: "FreeFieldWrapper",
   props: {
@@ -69,12 +78,7 @@ export default defineComponent({
       }
 
       if (lField.Required) {
-        lField.Rules.push(
-          (val) => {
-            const pVal = isRef(val) ? val.value : val;
-            return !!pVal;
-          }
-        );
+        lField.Rules.push(hasRequiredValue);
       }
 
       return lField;
@@ -267,7 +271,19 @@ export default defineComponent({
 
     expose ({
       // emits: emitsRef.value,
-      validate: () => shouldHide.value || validate.value(props.Field.Name),
+      validate: () => {
+        if (shouldHide.value) return true;
+
+        const value = props.Field.Name
+          ? Object.nestValue(props.values || {}, props.Field.Name)
+          : props.Field.Value ?? props.Field.Default;
+        const requiredIsValid = !localField.value.Required
+          || hasRequiredValue(value);
+        const fieldIsValid = validate.value(props.Field.Name);
+
+        hasError.value = !requiredIsValid || !fieldIsValid;
+        return requiredIsValid && fieldIsValid;
+      },
       shouldHide,
       valueToString,
     })

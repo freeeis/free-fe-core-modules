@@ -192,7 +192,7 @@ export default defineComponent({
     const tablePagination = ref({ rowsPerPage: 100000 });
     const tableRowByRaw = new WeakMap();
     const reactiveRowByTableRow = new WeakMap();
-    const tableRows = computed(() => (tableData.value || []).map((row) => {
+    const toTableRow = (row) => {
       if (!row || typeof row !== 'object') return row;
 
       const rawRow = toRaw(row);
@@ -217,7 +217,20 @@ export default defineComponent({
 
       reactiveRowByTableRow.set(tableRow, row);
       return tableRow;
-    }));
+    };
+
+    const tableRows = computed((previous) => {
+      const next = (tableData.value || []).map(toTableRow);
+      // 自定义列回调或插槽可能读取整行，保留其原有刷新行为。
+      if (previous && next.length === previous.length &&
+        !slots['body-actions'] && !slots['header-actions'] &&
+        !columns.value.some((col) => ['format', 'sort', 'rawSort', 'style', 'classes']
+          .some((key) => typeof col[key] === 'function')) &&
+        next.every((row, index) => row === previous[index])) {
+        return previous;
+      }
+      return next;
+    });
     const selected = ref([]);
 
     const getSizedData = (d) => {

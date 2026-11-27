@@ -583,6 +583,38 @@ export default defineComponent({
     }
     );
 
+    // QTable clones its columns when rows change. Keep the original editor
+    // configuration on the clone, without exposing it as a field option.
+    const editorColumn = Symbol('editorColumn');
+    const tableColumns = computed(() => columns.value.map((column) => ({
+      ...column, [editorColumn]: column,
+    })));
+    const CellEditors = defineComponent({
+      name: 'DynamicListCellEditors',
+      props: ['row', 'column'],
+      setup(cell) {
+        return () => {
+          const column = cell.column;
+          const multiple = column.List?.length > 1;
+          const fields = (multiple ? column.List : [column]).map((col) => {
+            const key = `${cell.row.auto__index}:${column.name}` +
+              (multiple ? `:${col.Name || col.name}` : '');
+            return h(FreeField, {
+              Field: columnField(col, multiple, column),
+              values: cell.row,
+              ...(multiple ? { style: 'margin: 4px auto' } : { borderless: true }),
+              ref: (instance) => {
+                if (instance) fieldInstances.set(key, instance);
+                else fieldInstances.delete(key);
+              },
+              onInput: cellChanged,
+            });
+          });
+          return h('span', { class: 'full-height full-width' }, fields);
+        };
+      },
+    });
+
     const bodyCell = (slotProps) => {
       if (slotProps.col.name === "listActions") {
         const actionSlotProps = {
@@ -606,32 +638,6 @@ export default defineComponent({
       const rowValues = reactiveRowByTableRow.get(slotProps.row) || slotProps.row;
       if (!showCell(slotProps, rowValues)) return;
 
-      const fields = slotProps.col?.List?.length > 1 ? slotProps.col.List.map((col) => {
-        const fieldKey = `${rowValues.auto__index}:${slotProps.col.name}:${col.Name || col.name}`;
-        return h(FreeField, {
-          Field: columnField(col, true, slotProps.col),
-          values: rowValues,
-          style: "margin: 4px auto",
-          ref: (instance) => {
-            if (instance) fieldInstances.set(fieldKey, instance);
-            else fieldInstances.delete(fieldKey);
-          },
-          onInput: cellChanged,
-        });
-      }) : (() => {
-        const fieldKey = `${rowValues.auto__index}:${slotProps.col.name}`;
-        return [h(FreeField, {
-          Field: columnField(slotProps.col),
-          values: rowValues,
-          borderless: true,
-          ref: (instance) => {
-            if (instance) fieldInstances.set(fieldKey, instance);
-            else fieldInstances.delete(fieldKey);
-          },
-          onInput: cellChanged,
-        })];
-      })();
-
       return h(
         QTd,
         {
@@ -641,13 +647,7 @@ export default defineComponent({
           class: "items-center justify-center",
           style: "padding:0;margin:0;height:auto;width:auto",
         },
-        () => h(
-          "span",
-          {
-            class: "full-height full-width",
-          },
-          fields,
-        )
+        () => h(CellEditors, { row: rowValues, column: slotProps.col[editorColumn] })
       );
     };
 
@@ -684,7 +684,7 @@ export default defineComponent({
             rules: props.Field.Rules,
             'row-key': "auto__index",
             rows: tableRows.value,
-            columns: columns.value,
+            columns: tableColumns.value,
             selection: props.selection,
             selected: selected.value,
             'onUpdate:selected': (v) => {

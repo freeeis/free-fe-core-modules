@@ -171,3 +171,8 @@ $editorAreaBackground: var(--editor-area-background, unset);
     }
   }
 }
+
+// 动态列表的只读序号列（渲染层派生，不写入数据）
+.free-field-dynamic-list .ordinal-cell {
+  font-variant-numeric: tabular-nums;
+}

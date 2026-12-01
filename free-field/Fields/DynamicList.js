@@ -4,6 +4,9 @@ import { useFreeField, freeFieldProps } from '../composible/useFreeField';
 import freeFieldLabel from '../composible/freeFieldLabel';
 import FreeField from '../composible/fieldWrapper';
 
+// 序号列（只读、渲染层派生、不写入行数据）的列名
+const ORDINAL_COL_NAME = '__ordinal__';
+
 export default defineComponent({
   name: 'InputFieldDynamicList',
   fieldInfo: {
@@ -118,6 +121,16 @@ export default defineComponent({
         Type: 'Boolean',
         Label: '不可删除',
         Name: 'Options.HideRemove',
+      },
+      {
+        Type: 'Boolean',
+        Label: '显示序号列',
+        Name: 'Options.ShowOrdinal',
+      },
+      {
+        Type: 'String',
+        Label: '序号列标题',
+        Name: 'Options.OrdinalLabel',
       },
       {
         Type: 'String',
@@ -428,6 +441,24 @@ export default defineComponent({
         ...cls];
       }
 
+      // 序号列：只读、按当前显示顺序从 1 连续编号。
+      // 编号完全由渲染层派生（不写入行数据），因此删除行后会自动重排、无断号。
+      // 仅当显式配置 Options.ShowOrdinal === true 时启用。
+      if (props.Field.Options?.ShowOrdinal === true
+        && cls.findIndex(cl => cl.name === ORDINAL_COL_NAME) < 0) {
+        cls = [
+          {
+            name: ORDINAL_COL_NAME,
+            label: props.Field.Options?.OrdinalLabel || '序号',
+            field: ORDINAL_COL_NAME,
+            align: 'center',
+            sortable: false,
+            classes: 'index',
+            ReadOnly: true,
+          },
+          ...cls];
+      }
+
       return cls.concat(
         props.Field.ReadOnly
           ? []
@@ -615,7 +646,28 @@ export default defineComponent({
       },
     });
 
+    // 序号列的兜底下标：QTable 作用域未提供 rowIndex 时，按数据顺序取。
+    const ordinalFallbackIndex = (row) => {
+      const idx = (tableRows.value || []).indexOf(row);
+      return idx >= 0 ? idx : 0;
+    };
+
     const bodyCell = (slotProps) => {
+      // 序号列：只读，直接输出当前显示顺序的行号（从 1 开始）。
+      // 不经过 FreeField，因此不写入行数据、不参与校验。
+      if (slotProps.col.name === ORDINAL_COL_NAME) {
+        const idx = Number.isFinite(Number(slotProps.rowIndex))
+          ? Number(slotProps.rowIndex)
+          : ordinalFallbackIndex(slotProps.row);
+        const rowNumber = idx + 1;
+
+        return h(QTd, {
+          props: slotProps,
+          class: 'items-center justify-center',
+          style: 'padding:0;margin:0;height:auto;width:auto',
+        }, () => h('span', { class: 'ordinal-cell' }, String(rowNumber)));
+      }
+
       if (slotProps.col.name === "listActions") {
         const actionSlotProps = {
           ...slotProps,

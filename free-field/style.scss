@@ -176,3 +176,40 @@ $editorAreaBackground: var(--editor-area-background, unset);
 .free-field-dynamic-list .ordinal-cell {
   font-variant-numeric: tabular-nums;
 }
+
+// 动态列表的拖拽手柄
+.free-field-dynamic-list .dynamic-list-drag-handle {
+  cursor: grab;
+  color: #999;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+// 排序状态下禁用的拖拽手柄
+.free-field-dynamic-list .dynamic-list-drag-handle-disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+// 拖拽过程中的行状态
+.free-field-dynamic-list .dynamic-list-row-dragging {
+  opacity: 0.45;
+}
+
+.free-field-dynamic-list .dynamic-list-row-drop-target {
+  background-color: rgba(var(--q-primary-rgb, 25, 118, 210), 0.08);
+}
+
+.free-field-dynamic-list tr.dynamic-list-row-drop-before > td {
+  border-top: 2px solid var(--q-primary) !important;
+}
+
+.free-field-dynamic-list tr.dynamic-list-row-drop-after > td {
+  border-bottom: 2px solid var(--q-primary) !important;
+}

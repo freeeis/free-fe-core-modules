@@ -1,4 +1,4 @@
-import { ref, defineComponent, h, computed, watchEffect, toRaw } from 'vue';
+import { ref, shallowRef, defineComponent, h, computed, watchEffect, toRaw } from 'vue';
 import { QTable, QTh, QTd, QTr, QIcon } from 'quasar';
 import { useFreeField, freeFieldProps } from '../composible/useFreeField';
 import freeFieldLabel from '../composible/freeFieldLabel';
@@ -6,6 +6,9 @@ import FreeField from '../composible/fieldWrapper';
 
 // 序号列（只读、渲染层派生、不写入行数据）的列名
 const ORDINAL_COL_NAME = '__ordinal__';
+
+// 拖拽手柄列（只读、渲染层派生）的列名
+const DRAG_HANDLE_COL_NAME = '__drag_handle__';
 
 export default defineComponent({
   name: 'InputFieldDynamicList',
@@ -108,7 +111,7 @@ export default defineComponent({
       },
       {
         Type: 'Boolean',
-        Label: '可调整顺序',
+        Label: '可拖拽排序（行首显示拖拽手柄）',
         Name: 'Options.Sortable',
         Default: true
       },
@@ -124,7 +127,7 @@ export default defineComponent({
       },
       {
         Type: 'Boolean',
-        Label: '显示序号列',
+        Label: '显示序号列（从1自动编号）',
         Name: 'Options.ShowOrdinal',
       },
       {
@@ -246,6 +249,106 @@ export default defineComponent({
     });
     const selected = ref([]);
 
+    // —— 拖拽排序状态 ——
+    // draggingRow：正在被拖动的行（用行对象本身标识，跨渲染稳定）
+    // overRow / overPos：当前悬停的目标行，以及落点在其上方还是下方
+    const dragState = shallowRef({
+      draggingRow: null,
+      overRow: null,
+      overPos: null,
+    });
+
+    const resetDragState = () => {
+      dragState.value = { draggingRow: null, overRow: null, overPos: null };
+    };
+
+    // 行可能是响应式代理，用 toRaw 比较才能稳定命中同一行
+    const isSameRow = (a, b) => !!a && !!b && toRaw(a) === toRaw(b);
+
+    const onDragStart = (e, row) => {
+      if (!row) return;
+
+      dragState.value = { draggingRow: row, overRow: null, overPos: null };
+
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try {
+          e.dataTransfer.setData('text/plain', 'free-field-dynamic-list-row');
+        } catch (err) {
+          // 部分浏览器要求在 dragstart 中设置数据，失败时忽略
+        }
+      }
+    };
+
+    const onDragEnd = () => {
+      resetDragState();
+    };
+
+    // 悬停到某一行：按鼠标在目标行内的上下半区，决定落在该行之前还是之后
+    const onDragOver = (e, row) => {
+      const st = dragState.value;
+      if (!st.draggingRow || !row) return;
+
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+
+      let pos = 'after';
+      const tr = e.currentTarget?.closest?.('tr');
+      if (tr) {
+        const rect = tr.getBoundingClientRect();
+        pos = (e.clientY - rect.top) < (rect.height / 2) ? 'before' : 'after';
+      }
+
+      if (!isSameRow(st.overRow, row) || st.overPos !== pos) {
+        dragState.value = { draggingRow: st.draggingRow, overRow: row, overPos: pos };
+      }
+    };
+
+    const onDragLeave = (e, row) => {
+      const st = dragState.value;
+      if (!isSameRow(st.overRow, row)) return;
+
+      // 只是在同一行内移动（单元格之间）时不清除提示
+      const tr = e.currentTarget?.closest?.('tr');
+      const nextTr = e.relatedTarget?.closest?.('tr');
+      if (tr && nextTr && tr === nextTr) return;
+
+      dragState.value = { draggingRow: st.draggingRow, overRow: null, overPos: null };
+    };
+
+    const onDrop = (e, row) => {
+      const st = dragState.value;
+      const fromRow = st.draggingRow;
+      const toRow = st.overRow || row;
+      const pos = st.overPos || 'before';
+
+      e.preventDefault();
+      resetDragState();
+
+      if (!fromRow || !toRow || isSameRow(fromRow, toRow)) return;
+
+      // 真正改变数据顺序：把被拖动的行移动到目标行的前/后
+      const arr = tableData.value || [];
+      const idxOf = (r) => arr.findIndex((x) => isSameRow(x, r));
+
+      const fromIdx = idxOf(fromRow);
+      if (fromIdx < 0) return;
+
+      // 先取出被移动的行（保持同一个对象引用），再从原位置摘除
+      const moved = arr[fromIdx];
+      arr.splice(fromIdx, 1);
+
+      let insertIdx = idxOf(toRow);
+      if (insertIdx < 0) {
+        insertIdx = arr.length;
+      } else if (pos === 'after') {
+        insertIdx += 1;
+      }
+
+      arr.splice(insertIdx, 0, moved);
+      cellChanged();
+    };
+
     const getSizedData = (d) => {
       const dd = [];
       const sourceData = d ?? props.Field.Options?.Default;
@@ -275,53 +378,15 @@ export default defineComponent({
       return dd;
     };
 
-    // “#”序号列（Options.Sortable 打开时自动追加）里的顺序号决定行的先后。
-    // 仅在数据加载时按顺序号排一次：用户改动后不再重排（改完不变），
-    // 等下次重新加载数据才会按新的顺序号排列（刷新才变）。
-
-    // “#”列对应的数据字段名：内置列为 index；若用户自建了同名列，则取其子字段名
-    const indexFieldName = computed(() => {
-      if (!props.Field.Options?.Sortable) return null;
-
-      const userCol = (props.Field.Options?.Columns || []).find((c) => c?.Name === 'index');
-      if (!userCol) return 'index';              // 内置“#”列
-
-      const list = userCol.List || [];
-      if (list.length > 1) return null;           // 多子字段（嵌套路径）不参与排序
-      return list[0]?.Name || null;
-    });
-
-    const sortRowsByIndex = (rows) => {
-      const field = indexFieldName.value;
-      if (!field || !rows || rows.length < 2) return rows;
-
-      // 顺序号取行数据里的对应字段；空值排在最后。
-      // 用 toRaw 读取，避免 watchEffect 把该字段变成依赖（编辑时不因取值变化而重排）
-      const seqOf = (r) => {
-        const n = Number(toRaw(r)?.[field]);
-        return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
-      };
-
-      // 稳定排序：顺序号相同的保持原有先后
-      return rows
-        .map((r, i) => ({ r, i }))
-        .sort((a, b) => (seqOf(a.r) - seqOf(b.r)) || (a.i - b.i))
-        .map((x) => x.r);
-    };
-
-    // 本组件自己写回 values 的数组：用于区分“外部加载的数据”与“自身的回写”。
-    // 外部加载（首次进入 / 切换记录 / 刷新）时按顺序号重排；
-    // 自身回写（用户编辑）时不再重排 —— 改完不变，刷新才变。
-    let selfWrittenData = null;
+    // 行顺序说明：
+    //  - 行的先后完全由“数据数组本身的顺序”决定（拖拽排序会真正改变数组顺序）。
+    //  - 不再依赖任何 “index/序号字段” 来决定顺序：历史数据里遗留的 index 字段
+    //    仅作为普通业务字段保留，不会影响行的排列。
+    //  - “序号列”(Options.ShowOrdinal) 是另一件事：它只按当前显示顺序从 1 开始编号，
+    //    与排序无关，拖拽后编号会跟随新的显示顺序连续编号。
 
     watchEffect(() => {
-      const src = fieldData.value;
-      const rows = getSizedData(src);
-
-      // toRaw 比较：fieldData.value / tableData.value 都是响应式代理，需还原后比较
-      const isSelfWrite = !!src && !!selfWrittenData && toRaw(src) === toRaw(selfWrittenData);
-
-      tableData.value = isSelfWrite ? rows : sortRowsByIndex(rows);
+      tableData.value = getSizedData(fieldData.value);
     });
 
     // 行内置序号（auto__index）：
@@ -421,29 +486,11 @@ export default defineComponent({
         cls.push(newC);
       }
 
-      if(props.Field.Options?.Sortable && cls.findIndex(cl => cl.name === 'index') < 0) {
-        cls = [
-          {
-            name: 'index',
-            label: '#',
-            field : 'index',
-            required : true,
-            align : 'center',
-            sortable : true,
-            classes : 'index',
-            List: [{
-              Name: 'index',
-              Type: 'Number',
-              required : true,
-              Placeholder: '请填写',
-            }]
-        },
-        ...cls];
-      }
-
       // 序号列：只读、按当前显示顺序从 1 连续编号。
-      // 编号完全由渲染层派生（不写入行数据），因此删除行后会自动重排、无断号。
-      // 仅当显式配置 Options.ShowOrdinal === true 时启用。
+      // 与排序完全无关：序号是渲染层派生的连续编号（不写入行数据），
+      // 拖拽排序也不会影响它的编号规则；删除行后自动重排、无断号。
+      // 仅在显式配置 Options.ShowOrdinal === true 时启用 —— 是否显示序号列
+      // 与是否启用拖拽排序互不影响，由使用者自行决定。
       if (props.Field.Options?.ShowOrdinal === true
         && cls.findIndex(cl => cl.name === ORDINAL_COL_NAME) < 0) {
         cls = [
@@ -454,6 +501,25 @@ export default defineComponent({
             align: 'center',
             sortable: false,
             classes: 'index',
+            ReadOnly: true,
+          },
+          ...cls];
+      }
+
+      // 拖拽手柄列：Options.Sortable 打开时，在每行最前面显示一个可拖拽的小图标。
+      // 拖拽会真正改变数据的先后顺序（写回数组顺序），与序号列无关。
+      if (props.Field.Options?.Sortable
+        && !props.Field.ReadOnly
+        && !props.readonly
+        && cls.findIndex(cl => cl.name === DRAG_HANDLE_COL_NAME) < 0) {
+        cls = [
+          {
+            name: DRAG_HANDLE_COL_NAME,
+            label: '',
+            field: DRAG_HANDLE_COL_NAME,
+            align: 'center',
+            sortable: false,
+            classes: 'drag-handle-col',
             ReadOnly: true,
           },
           ...cls];
@@ -535,9 +601,6 @@ export default defineComponent({
     })
 
     const cellChanged = () => {
-      // 记录本次写回的数据：watchEffect 据此判断这是“自身回写”而非“外部加载”，
-      // 从而不再按顺序号重排 —— 改完不变，刷新（重新加载数据）才变。
-      selfWrittenData = tableData.value;
       setFieldData(tableData.value, emit);
     }
 
@@ -646,15 +709,73 @@ export default defineComponent({
       },
     });
 
-    // 序号列的兜底下标：QTable 作用域未提供 rowIndex 时，按数据顺序取。
+    // 序号列的兜底下界：QTable 作用域未提供 rowIndex 时，按数据顺序取。
     const ordinalFallbackIndex = (row) => {
       const idx = (tableRows.value || []).indexOf(row);
       return idx >= 0 ? idx : 0;
     };
 
+    // 拖拽事件（绑定在每个单元格上）：
+    // HTML5 Drag & Drop 的 dragover/drop 会冒泡到单元格，
+    // 通过 currentTarget.closest('tr') 找到所在行，再按鼠标在行内的上下半区
+    // 决定落点是在该行之前还是之后。
+    const dragCellProps = (rowValues) => ({
+      onDragover: (e) => onDragOver(e, rowValues),
+      onDragleave: (e) => onDragLeave(e, rowValues),
+      onDrop: (e) => onDrop(e, rowValues),
+    });
+
+    // 拖拽视觉反馈：
+    //  - 被拖动的行：半透明
+    //  - 落点行：在上/下方画一条主色线（同一行的所有单元格都画，视觉上连成一条）
+    const dragRowClass = (rowValues) => {
+      const st = dragState.value;
+      const cls = [];
+
+      if (isSameRow(st.draggingRow, rowValues)) cls.push('dynamic-list-row-dragging');
+      if (isSameRow(st.overRow, rowValues)) {
+        cls.push('dynamic-list-row-drop-target');
+        cls.push(`dynamic-list-row-drop-${st.overPos}`);
+      }
+
+      return cls.length ? cls.join(' ') : null;
+    };
+
     const bodyCell = (slotProps) => {
-      // 序号列：只读，直接输出当前显示顺序的行号（从 1 开始）。
-      // 不经过 FreeField，因此不写入行数据、不参与校验。
+      const rowValues = reactiveRowByTableRow.get(slotProps.row) || slotProps.row;
+
+      const rowCls = dragRowClass(rowValues);
+      const cellClass = `items-center justify-center${rowCls ? ` ${rowCls}` : ''}`;
+      const cellStyle = 'padding:0;margin:0;height:auto;width:auto';
+
+      // 拖拽手柄列：整列不可编辑，单元格内是一个可拖拽的小图标。
+      if (slotProps.col.name === DRAG_HANDLE_COL_NAME) {
+        // QTable 自身按列排序时，显示顺序与数据顺序不一致，拖拽会产生歧义 —— 暂时禁用。
+        const sorting = !!tablePagination.value.sortBy;
+
+        return h(QTd, {
+          props: slotProps,
+          class: cellClass,
+          style: `${cellStyle};width:32px`,
+          ...dragCellProps(rowValues),
+        }, () => h('span', {
+          class: `dynamic-list-drag-handle${sorting ? ' dynamic-list-drag-handle-disabled' : ''}`,
+          draggable: !sorting,
+          title: sorting ? '排序状态下不支持拖拽调整顺序' : '拖动以调整顺序',
+          style: 'width:24px;height:24px;min-width:24px;display:inline-flex;align-items:center;justify-content:center;',
+          onDragstart: (e) => onDragStart(e, rowValues),
+          onDragend: onDragEnd,
+        }, h('span', {
+          'aria-hidden': 'true',
+          style: 'display:grid;grid-template-columns:repeat(2,2.5px);gap:2px;',
+        }, Array.from({ length: 6 }, (_, index) => h('span', {
+          key: index,
+          style: 'width:2.5px;height:2.5px;border-radius:50%;background:#888;',
+        })))));
+      }
+
+      // 序号列：只读、直接输出当前显示顺序的行号（从 1 开始）。
+      // 与排序无关：不经过 FreeField，因此不写入行数据、不参与校验。
       if (slotProps.col.name === ORDINAL_COL_NAME) {
         const idx = Number.isFinite(Number(slotProps.rowIndex))
           ? Number(slotProps.rowIndex)
@@ -663,17 +784,22 @@ export default defineComponent({
 
         return h(QTd, {
           props: slotProps,
-          class: 'items-center justify-center',
-          style: 'padding:0;margin:0;height:auto;width:auto',
+          class: cellClass,
+          style: cellStyle,
+          ...dragCellProps(rowValues),
         }, () => h('span', { class: 'ordinal-cell' }, String(rowNumber)));
       }
 
       if (slotProps.col.name === "listActions") {
         const actionSlotProps = {
           ...slotProps,
-          row: reactiveRowByTableRow.get(slotProps.row) || slotProps.row,
+          row: rowValues,
         };
-        return h(QTd, null, {
+        return h(QTd, {
+          class: rowCls || undefined,
+          style: cellStyle,
+          ...dragCellProps(rowValues),
+        }, {
           default: () =>
             slots["body-actions"]
               ? slots["body-actions"](actionSlotProps)
@@ -687,7 +813,6 @@ export default defineComponent({
         });
       }
 
-      const rowValues = reactiveRowByTableRow.get(slotProps.row) || slotProps.row;
       if (!showCell(slotProps, rowValues)) return;
 
       return h(
@@ -696,8 +821,9 @@ export default defineComponent({
           props: slotProps,
           colspan: slotProps.value ? slotProps.value.colspan || "1" : "1",
           rowspan: slotProps.value ? slotProps.value.rowspan || "1" : "1",
-          class: "items-center justify-center",
-          style: "padding:0;margin:0;height:auto;width:auto",
+          class: cellClass,
+          style: cellStyle,
+          ...dragCellProps(rowValues),
         },
         () => h(CellEditors, { row: rowValues, column: slotProps.col[editorColumn] })
       );
@@ -735,6 +861,9 @@ export default defineComponent({
             ripple: false,
             rules: props.Field.Rules,
             'row-key': "auto__index",
+            'table-row-class-fn': (row) => dragRowClass(
+              reactiveRowByTableRow.get(row) || row,
+            ),
             rows: tableRows.value,
             columns: tableColumns.value,
             selection: props.selection,

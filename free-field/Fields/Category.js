@@ -14,8 +14,17 @@ export default defineComponent({
   },
   methods: {
   },
-  setup(props, { slots }){
+  setup(props, { slots, expose }){
     if (!props.Field || (typeof props.Field.Label === 'undefined')) return;
+
+    // 此类型字段始终有效，避免校验失败
+    const validate = () => {
+      return true;
+    };
+
+    expose({
+      validate,
+    })
 
     return () => h('div', {
       class: 'simple-field free-field-category row items-center no-wrap',

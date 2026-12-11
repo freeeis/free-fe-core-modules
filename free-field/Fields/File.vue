@@ -367,6 +367,9 @@ export default defineComponent({
 </script>
 
 <style lang="sass" scoped>
+.image-preview
+  overflow: hidden
+
 .file-link
   &>div
     display: inline-block

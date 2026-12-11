@@ -51,8 +51,7 @@ export default {
         return h(
           'div',
           {
-            staticClass: 'q-pdfviewer',
-            class: props.contentClass,
+            class: ['q-pdfviewer', props.contentClass],
             style: props.contentStyle,
           },
           [
@@ -100,10 +99,16 @@ export default {
       return h(
         'iframe',
         {
-          staticClass: 'q-pdfviewer__iframe',
+          class: 'q-pdfviewer__iframe',
           src: this.src,
           width: '100%',
           height: '100%',
+          style: {
+            display: 'block',
+            width: '100%',
+            height: '100%',
+            border: 0,
+          },
         },
       );
     },
@@ -112,10 +117,16 @@ export default {
       return h(
         'iframe',
         {
-          staticClass: 'q-pdfviewer__iframe',
+          class: 'q-pdfviewer__iframe',
           src: `${import.meta.env.BASE_URL}pdfjs${this.version ? `_${this.version}` : ''}/web/viewer.html?file=${encodeURIComponent(this.src)}`,
           width: '100%',
           height: '100%',
+          style: {
+            display: 'block',
+            width: '100%',
+            height: '100%',
+            border: 0,
+          },
         },
       );
     },
